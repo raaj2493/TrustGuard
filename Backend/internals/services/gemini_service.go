@@ -142,7 +142,7 @@ func AnalyzeWithGroq(text string) (*AIResponse, error) {
 
 	model := strings.TrimSpace(os.Getenv("GROQ_MODEL"))
 	if model == "" {
-		model = "llama-3.3-70b-versatile"
+		model = "llama-3.1-8b-instant"
 	}
 
 	requestBody := map[string]interface{}{
