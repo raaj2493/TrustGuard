@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"os"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
@@ -34,5 +35,10 @@ func main() {
 	r.POST("/analyze", handlers.AnalyzedNews)
 	r.POST("/analyze-url", handlers.AnalyzeURL)
 
-	r.Run(":8081")
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8081"
+	}
+
+	r.Run(":" + port)
 }

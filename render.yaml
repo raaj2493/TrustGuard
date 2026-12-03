@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: trustguard-backend
+    runtime: go
+    plan: free
+    rootDir: Backend
+    buildCommand: go build -o server ./cmd/main.go
+    startCommand: ./server
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false

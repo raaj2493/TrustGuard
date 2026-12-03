@@ -42,8 +42,12 @@ class _DetectionPageState extends State<DetectionPage>
 
   Future<void> _analyze() async {
     final bool isUrlTab = _tabController.index == 1;
+    const String apiBaseUrl = String.fromEnvironment(
+      'API_URL',
+      defaultValue: 'http://localhost:8081',
+    );
 
-    String endpoint = 'http://localhost:8081/analyze';
+    String endpoint = '$apiBaseUrl/analyze';
     Map<String, dynamic> requestBody = {};
     String inputText = '';
 
@@ -61,7 +65,7 @@ class _DetectionPageState extends State<DetectionPage>
         url = 'https://$url';
         _urlController.text = url;
       }
-      endpoint = 'http://localhost:8081/analyze-url';
+      endpoint = '$apiBaseUrl/analyze-url';
       requestBody = {'url': url};
       inputText = url;
     } else {
