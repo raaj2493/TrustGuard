@@ -7,5 +7,7 @@ services:
     buildCommand: go build -o server ./cmd/main.go
     startCommand: ./server
     envVars:
+      - key: GROQ_API_KEY
+        sync: false
       - key: GEMINI_API_KEY
         sync: false

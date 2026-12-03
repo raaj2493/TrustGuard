@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 type Metrics struct {
@@ -39,16 +41,32 @@ type AIResponse struct {
 	ScrapedURL       string            `json:"scraped_url,omitempty"`
 }
 
-func AnalyzeWithGemini(text string) (*AIResponse, error) {
+var (
+	groqEndpoint   = "https://api.groq.com/openai/v1/chat/completions"
+	geminiEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+	aiHTTPClient   = &http.Client{Timeout: 30 * time.Second}
+)
 
-	apiKey := os.Getenv("GEMINI_API_KEY")
+// AnalyzeContent uses Groq as the primary AI provider and falls back to Gemini
+// if GROQ_API_KEY is missing or the Groq request fails.
+func AnalyzeContent(text string) (*AIResponse, error) {
+	if strings.TrimSpace(os.Getenv("GROQ_API_KEY")) != "" {
+		res, err := AnalyzeWithGroq(text)
+		if err == nil {
+			return res, nil
+		}
+		log.Printf("Groq primary failed, falling back to Gemini: %v", err)
+	}
 
-	url := fmt.Sprintf(
-		"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=%s",
-		apiKey,
-	)
+	res, err := AnalyzeWithGemini(text)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
 
-	prompt := `
+func buildAnalysisPrompt(text string) string {
+	return `
 You are an advanced AI misinformation and content safety detector with live web grounding.
 Use Google Search to fact-check any claims against credible news, scientific consensus, or primary sources.
 
@@ -93,6 +111,111 @@ Return ONLY raw valid JSON (no markdown formatting, no text before or after):
 
 Text:
 ` + text
+}
+
+func parseAIResponseJSON(textResponse string) (*AIResponse, error) {
+	textResponse = strings.TrimSpace(textResponse)
+	textResponse = strings.TrimPrefix(textResponse, "```json")
+	textResponse = strings.TrimPrefix(textResponse, "```")
+	textResponse = strings.TrimSuffix(textResponse, "```")
+	textResponse = strings.TrimSpace(textResponse)
+
+	var aiResp AIResponse
+	if err := json.Unmarshal([]byte(textResponse), &aiResp); err != nil {
+		return nil, fmt.Errorf("failed to parse AI JSON: %v, raw text: %s", err, textResponse)
+	}
+
+	if aiResp.FlaggedSentences == nil {
+		aiResp.FlaggedSentences = []FlaggedSentence{}
+	}
+	aiResp.Sources = []SourceCitation{}
+	aiResp.SearchQueries = []string{}
+	return &aiResp, nil
+}
+
+// AnalyzeWithGroq analyzes text using Groq's OpenAI-compatible chat completions API.
+func AnalyzeWithGroq(text string) (*AIResponse, error) {
+	apiKey := strings.TrimSpace(os.Getenv("GROQ_API_KEY"))
+	if apiKey == "" {
+		return nil, fmt.Errorf("GROQ_API_KEY is not set")
+	}
+
+	model := strings.TrimSpace(os.Getenv("GROQ_MODEL"))
+	if model == "" {
+		model = "llama-3.3-70b-versatile"
+	}
+
+	requestBody := map[string]interface{}{
+		"model": model,
+		"messages": []map[string]string{
+			{
+				"role":    "system",
+				"content": "You are an AI misinformation and content safety detector. Respond with valid JSON only.",
+			},
+			{
+				"role":    "user",
+				"content": buildAnalysisPrompt(text),
+			},
+		},
+		"temperature":     0.1,
+		"response_format": map[string]string{"type": "json_object"},
+	}
+
+	jsonData, err := json.Marshal(requestBody)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", groqEndpoint, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	resp, err := aiHTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var raw map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return nil, fmt.Errorf("failed to decode Groq response: %v", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Groq API error (%d): %v", resp.StatusCode, raw)
+	}
+
+	choices, ok := raw["choices"].([]interface{})
+	if !ok || len(choices) == 0 {
+		return nil, fmt.Errorf("no choices found in Groq response")
+	}
+
+	firstChoice, ok := choices[0].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("invalid Groq choice structure")
+	}
+
+	message, ok := firstChoice["message"].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("invalid Groq message structure")
+	}
+
+	textResponse, ok := message["content"].(string)
+	if !ok {
+		return nil, fmt.Errorf("content not found in Groq response")
+	}
+
+	return parseAIResponseJSON(textResponse)
+}
+
+func AnalyzeWithGemini(text string) (*AIResponse, error) {
+	apiKey := os.Getenv("GEMINI_API_KEY")
+	url := fmt.Sprintf("%s?key=%s", geminiEndpoint, apiKey)
+
+	prompt := buildAnalysisPrompt(text)
 
 	requestBody := map[string]interface{}{
 		"contents": []map[string]interface{}{
@@ -114,8 +237,7 @@ Text:
 	req, _ := http.NewRequest("POST", url, bytes.NewBuffer(jsonData))
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	resp, err := aiHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -158,26 +280,12 @@ Text:
 		return nil, fmt.Errorf("text response not found")
 	}
 
-	// Clean markdown JSON formatting if present
-	textResponse = strings.TrimSpace(textResponse)
-	textResponse = strings.TrimPrefix(textResponse, "```json")
-	textResponse = strings.TrimPrefix(textResponse, "```")
-	textResponse = strings.TrimSuffix(textResponse, "```")
-	textResponse = strings.TrimSpace(textResponse)
-
 	// Step 3: convert string JSON → struct
-	var aiResp AIResponse
-	err = json.Unmarshal([]byte(textResponse), &aiResp)
+	parsed, err := parseAIResponseJSON(textResponse)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse AI JSON: %v, raw text: %s", err, textResponse)
+		return nil, err
 	}
-
-	// Initialize slices to empty rather than nil for clean JSON responses
-	if aiResp.FlaggedSentences == nil {
-		aiResp.FlaggedSentences = []FlaggedSentence{}
-	}
-	aiResp.Sources = []SourceCitation{}
-	aiResp.SearchQueries = []string{}
+	aiResp := *parsed
 
 	// Step 4: Extract Google Search Grounding Metadata & Citations
 	if groundingMeta, ok := firstCandidate["groundingMetadata"].(map[string]interface{}); ok {

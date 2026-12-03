@@ -33,8 +33,8 @@ func AnalyzedNews(c *gin.Context) {
 		return
 	}
 
-	// Call Gemini service with Google Search Grounding
-	result, err := services.AnalyzeWithGemini(req.Text)
+	// Call AI service (Groq primary, Gemini secondary fallback)
+	result, err := services.AnalyzeContent(req.Text)
 	if err != nil {
 		log.Println("AI Error:", err)
 		c.JSON(500, gin.H{"error": fmt.Sprintf("AI service error: %v", err)})
@@ -68,8 +68,8 @@ func handleURLAnalysis(c *gin.Context, targetURL string) {
 	// 2. Prepare analysis prompt text combining title and content
 	textToAnalyze := fmt.Sprintf("Title: %s\n\nContent:\n%s", scraped.Title, scraped.Content)
 
-	// 3. Analyze with Gemini & Google Search Grounding
-	result, err := services.AnalyzeWithGemini(textToAnalyze)
+	// 3. Analyze with AI service (Groq primary, Gemini secondary fallback)
+	result, err := services.AnalyzeContent(textToAnalyze)
 	if err != nil {
 		log.Println("AI Error during URL analysis:", err)
 		c.JSON(500, gin.H{"error": "AI service failed to analyze scraped article"})
