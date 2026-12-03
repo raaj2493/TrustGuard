@@ -42,9 +42,10 @@ type AIResponse struct {
 }
 
 var (
-	groqEndpoint   = "https://api.groq.com/openai/v1/chat/completions"
-	geminiEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-	aiHTTPClient   = &http.Client{Timeout: 30 * time.Second}
+	groqEndpoint       = "https://api.groq.com/openai/v1/chat/completions"
+	groqModelsEndpoint = "https://api.groq.com/openai/v1/models"
+	geminiEndpoint     = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+	aiHTTPClient       = &http.Client{Timeout: 30 * time.Second}
 )
 
 // AnalyzeContent uses Groq as the primary AI provider and falls back to Gemini
@@ -145,6 +146,71 @@ func AnalyzeWithGroq(text string) (*AIResponse, error) {
 		model = "llama-3.1-8b-instant"
 	}
 
+	res, status, err := callGroqModel(apiKey, model, text)
+	if err == nil {
+		return res, nil
+	}
+
+	// If the default/configured model is not available on this Groq account, discover an enabled chat model and retry once.
+	if status == http.StatusNotFound {
+		if fallbackModel, discoverErr := discoverGroqChatModel(apiKey, model); discoverErr == nil {
+			log.Printf("Groq model %q unavailable, retrying with %q", model, fallbackModel)
+			res, _, retryErr := callGroqModel(apiKey, fallbackModel, text)
+			if retryErr == nil {
+				return res, nil
+			}
+			return nil, retryErr
+		} else {
+			return nil, fmt.Errorf("%w (model discovery failed: %v)", err, discoverErr)
+		}
+	}
+
+	return nil, err
+}
+
+func discoverGroqChatModel(apiKey, excludeModel string) (string, error) {
+	req, err := http.NewRequest("GET", groqModelsEndpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	resp, err := aiHTTPClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("status %d", resp.StatusCode)
+	}
+
+	var available []string
+	for _, m := range payload.Data {
+		id := strings.ToLower(m.ID)
+		if m.ID == "" || m.ID == excludeModel {
+			continue
+		}
+		if strings.Contains(id, "whisper") || strings.Contains(id, "tts") || strings.Contains(id, "guard") || strings.Contains(id, "embed") || strings.Contains(id, "safeguard") {
+			continue
+		}
+		available = append(available, m.ID)
+	}
+	if len(available) == 0 {
+		return "", fmt.Errorf("no chat models enabled in Groq account (total models: %d)", len(payload.Data))
+	}
+	return available[0], nil
+}
+
+func callGroqModel(apiKey, model, text string) (*AIResponse, int, error) {
 	requestBody := map[string]interface{}{
 		"model": model,
 		"messages": []map[string]string{
@@ -163,52 +229,56 @@ func AnalyzeWithGroq(text string) (*AIResponse, error) {
 
 	jsonData, err := json.Marshal(requestBody)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	req, err := http.NewRequest("POST", groqEndpoint, bytes.NewBuffer(jsonData))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 
 	resp, err := aiHTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 
 	var raw map[string]interface{}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return nil, fmt.Errorf("failed to decode Groq response: %v", err)
+		return nil, resp.StatusCode, fmt.Errorf("failed to decode Groq response: %v", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Groq API error (%d): %v", resp.StatusCode, raw)
+		return nil, resp.StatusCode, fmt.Errorf("Groq API error (%d): %v", resp.StatusCode, raw)
 	}
 
 	choices, ok := raw["choices"].([]interface{})
 	if !ok || len(choices) == 0 {
-		return nil, fmt.Errorf("no choices found in Groq response")
+		return nil, resp.StatusCode, fmt.Errorf("no choices found in Groq response")
 	}
 
 	firstChoice, ok := choices[0].(map[string]interface{})
 	if !ok {
-		return nil, fmt.Errorf("invalid Groq choice structure")
+		return nil, resp.StatusCode, fmt.Errorf("invalid Groq choice structure")
 	}
 
 	message, ok := firstChoice["message"].(map[string]interface{})
 	if !ok {
-		return nil, fmt.Errorf("invalid Groq message structure")
+		return nil, resp.StatusCode, fmt.Errorf("invalid Groq message structure")
 	}
 
 	textResponse, ok := message["content"].(string)
 	if !ok {
-		return nil, fmt.Errorf("content not found in Groq response")
+		return nil, resp.StatusCode, fmt.Errorf("content not found in Groq response")
 	}
 
-	return parseAIResponseJSON(textResponse)
+	parsed, err := parseAIResponseJSON(textResponse)
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return parsed, resp.StatusCode, nil
 }
 
 func AnalyzeWithGemini(text string) (*AIResponse, error) {
