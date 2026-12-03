@@ -143,7 +143,7 @@ func AnalyzeWithGroq(text string) (*AIResponse, error) {
 
 	model := strings.TrimSpace(os.Getenv("GROQ_MODEL"))
 	if model == "" {
-		model = "llama-3.1-8b-instant"
+		model = "openai/gpt-oss-20b"
 	}
 
 	res, status, err := callGroqModel(apiKey, model, text)
