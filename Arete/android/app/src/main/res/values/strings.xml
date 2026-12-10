@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Areté</string>
+    <string name="accessibility_service_label">Areté Focus Shield</string>
+    <string name="accessibility_service_description">Areté uses accessibility to block apps you select during focus sessions and, when you use Instagram, to identify the Reels viewer from its screen structure and count qualified Reel views. Screen labels may be checked briefly in memory for identification; screen text, messages, keystrokes, and passwords are not saved or uploaded.</string>
+</resources>
